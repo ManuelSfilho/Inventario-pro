@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Estoque Mobile Pro</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/quagga/0.12.1/quagga.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.23/jspdf.plugin.autotable.min.js"></script>
+    <style>
+        :root {
+            --primary: #2563eb;
+            --secondary: #64748b;
+            --success: #22c55e;
+            --danger: #ef4444;
+            --background: #f8fafc;
+        }
+
+        body { font-family: sans-serif; background: var(--background); margin: 0; padding: 15px; }
+        .container { max-width: 500px; margin: auto; background: white; padding: 20px; border-radius: 12px; box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1); }
+        
+        h2 { color: var(--primary); text-align: center; }
+        
+        .form-group { margin-bottom: 15px; }
+        label { display: block; margin-bottom: 5px; font-weight: bold; color: var(--secondary); }
+        input { width: 100%; padding: 12px; border: 1px solid #ddd; border-radius: 8px; box-sizing: border-box; font-size: 16px; }
+        
+        .btn { width: 100%; padding: 12px; border: none; border-radius: 8px; color: white; font-size: 16px; font-weight: bold; cursor: pointer; margin-top: 10px; transition: opacity 0.2s; }
+        .btn-scan { background: var(--secondary); }
+        .btn-save { background: var(--success); }
+        .btn-pdf { background: var(--primary); }
+        .btn-clear { background: var(--danger); }
+
+        /* Ajuste do Scanner para Mobile */
+        #scanner-container { 
+            width: 100%; 
+            height: 250px; 
+            border: 2px solid var(--primary); 
+            border-radius: 8px; 
+            overflow: hidden; 
+            margin-bottom: 15px; 
+            display: none; 
+            position: relative; 
+            background: #000;
+        }
+        #scanner-container video, #scanner-container canvas { 
+            width: 100%; 
+            height: 100%; 
+            object-fit: cover; 
+        }
+
+        table { width: 100%; border-collapse: collapse; margin-top: 20px; font-size: 14px; }
+        th, td { border: 1px solid #ddd; padding: 10px; text-align: left; }
+        th { background: #f1f5f9; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>📦 Controle de Estoque</h2>
+
+    <div id="scanner-container"></div>
+    <button class="btn btn-scan" onclick="toggleScanner()">📷 Abrir/Fechar Câmera</button>
+
+    <hr>
+
+    <div class="form-group">
+        <label>Código de Barras</label>
+        <input type="text" id="barcode" placeholder="Escaneie ou digite">
+    </div>
+    <div class="form-group">
+        <label>Descrição do Produto</label>
+        <input type="text" id="description" placeholder="Ex: Arroz 5kg">
+    </div>
+    <div class="form-group">
+        <label>Quantidade</label>
+        <input type="number" id="quantity" value="1">
+    </div>
+
+    <button class="btn btn-save" onclick="addItem()">Adicionar ao Estoque</button>
+    <button class="btn btn-pdf" onclick="generatePDF()">Gerar Relatório PDF</button>
+    <button class="btn btn-clear" onclick="clearData()">Limpar Tudo</button>
+
+    <table id="inventoryTable">
+        <thead>
+            <tr>
+                <th>Cod.</th>
+                <th>Desc.</th>
+                <th>Qtd.</th>
+            </tr>
+        </thead>
+        <tbody id="inventoryBody"></tbody>
+    </table>
+</div>
+
+<script>
+    let inventory = JSON.parse(localStorage.getItem('stock_data')) || [];
+    let isScanning = false;
+    let audioCtx = null;
+
+    updateTable();
+
+    // Inicializa áudio no primeiro clique (exigência do navegador)
+    function initAudio() {
+        if (!audioCtx) {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+    }
+
+    async function toggleScanner() {
+        initAudio();
+        const container = document.getElementById('scanner-container');
+        
+        if (isScanning) {
+            Quagga.stop();
+            container.style.display = 'none';
+            isScanning = false;
+        } else {
+            // FORÇA PEDIDO DE PERMISSÃO ANTES DE TUDO
+            try {
+                await navigator.mediaDevices.getUserMedia({ video: true });
+                container.style.display = 'block';
+                startScanner();
+                isScanning = true;
+            } catch (err) {
+                alert("Erro: Permissão de câmera negada ou não encontrada.");
+                console.error(err);
+            }
+        }
+    }
+
+    function startScanner() {
+        Quagga.init({
+            inputStream: {
+                name: "Live",
+                type: "LiveStream",
+                target: document.querySelector('#scanner-container'),
+                constraints: {
+                    facingMode: "environment", // Usa câmera traseira
+                    width: { min: 640 },
+                    height: { min: 480 }
+                }
+            },
+            decoder: { 
+                readers: ["ean_reader", "code_128_reader", "upc_reader", "code_39_reader"] 
+            },
+            locate: true
+        }, function(err) {
+            if (err) {
+                alert("Erro ao iniciar Quagga: " + err);
+                return;
+            }
+            Quagga.start();
+        });
+
+        Quagga.onDetected((data) => {
+            const code = data.codeResult.code;
+            document.getElementById('barcode').value = code;
+            beep();
+            toggleScanner(); // Fecha após ler com sucesso
+        });
+    }
+
+    function addItem() {
+        const code = document.getElementById('barcode').value;
+        const desc = document.getElementById('description').value;
+        const qty = document.getElementById('quantity').value;
+
+        if (!code || !desc || !qty) return alert("Preencha todos os campos!");
+
+        inventory.push({ code, desc, qty });
+        localStorage.setItem('stock_data', JSON.stringify(inventory));
+        
+        document.getElementById('barcode').value = '';
+        document.getElementById('description').value = '';
+        document.getElementById('quantity').value = '1';
+        
+        updateTable();
+    }
+
+    function updateTable() {
+        const body = document.getElementById('inventoryBody');
+        body.innerHTML = inventory.map(item => `
+            <tr>
+                <td>${item.code}</td>
+                <td>${item.desc}</td>
+                <td>${item.qty}</td>
+            </tr>
+        `).join('');
+    }
+
+    function generatePDF() {
+        const { jsPDF } = window.jspdf;
+        const doc = new jsPDF();
+        doc.text("Relatório de Estoque", 14, 15);
+        const rows = inventory.map(item => [item.code, item.desc, item.qty]);
+        doc.autoTable({
+            head: [['Código', 'Descrição', 'Quantidade']],
+            body: rows,
+            startY: 20
+        });
+        doc.save("estoque.pdf");
+    }
+
+    function clearData() {
+        if (confirm("Deseja apagar todo o estoque?")) {
+            inventory = [];
+            localStorage.removeItem('stock_data');
+            updateTable();
+        }
+    }
+
+    function beep() {
+        if (audioCtx) {
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(880, audioCtx.currentTime);
+            gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+            osc.start();
+            osc.stop(audioCtx.currentTime + 0.1);
+        }
+    }
+</script>
+
+</body>
+</html>
